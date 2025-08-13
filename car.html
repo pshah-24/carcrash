@@ -1,0 +1,890 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Kavya—Not Your Fault 💖</title>
+  <style>
+    html, body { height: 100%; margin: 0; background: #0b1020; font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, "Apple Color Emoji", "Segoe UI Emoji"; }
+    body { overflow: hidden; }
+    #wrap { position: relative; height: 100vh; width: 100vw; }
+    canvas { position: absolute; inset: 0; display: block; width: 100vw; height: 100vh; }
+    .ui { position: absolute; inset: 0; pointer-events: none; }
+    .corner { position: absolute; right: 14px; bottom: 14px; padding: 10px 12px; border-radius: 14px; background: rgba(255,255,255,0.08); backdrop-filter: blur(6px); color: #fff; font-size: 12px; line-height: 1.3; box-shadow: 0 8px 24px rgba(0,0,0,0.35); pointer-events: auto; }
+    .corner label { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
+    .corner input[type="range"] { width: 160px; }
+    .toast { position: absolute; left: 50%; transform: translateX(-50%); top: 16px; color: #fff; background: linear-gradient(135deg, #9c27b0, #00bcd4); padding: 10px 16px; border-radius: 999px; box-shadow: 0 10px 30px rgba(0,0,0,0.35); font-weight: 600; letter-spacing: .2px; }
+    .cta { position: absolute; left: 50%; transform: translateX(-50%); bottom: 24px; padding: 10px 16px; border-radius: 999px; background: rgba(255,255,255,0.08); color:#fff; font-weight: 600; pointer-events: auto; }
+    .badge { position: absolute; left: 14px; top: 14px; padding: 10px 12px; border-radius: 12px; color:#fff; background: rgba(255,255,255,0.08); box-shadow: 0 8px 24px rgba(0,0,0,.3); }
+    .tiny { opacity: .8; font-size: 12px; }
+    a { color: #daf; text-decoration: none; }
+  </style>
+</head>
+<body>
+  <div id="wrap">
+    <canvas id="c"></canvas>
+    <div class="ui">
+      <div class="badge">💜 For Kavya — it wasn’t your fault.</div>
+      <div class="toast" id="toast">Tap/Click to make hearts 💗</div>
+      <button class="cta" id="trigger">Replay BONK!</button>
+      <div class="corner">
+        <div style="font-weight:700; margin-bottom:6px">Settings</div>
+        <label><input id="stars" type="checkbox" checked/> Stars</label>
+        <label><input id="hearts" type="checkbox" checked/> Hearts</label>
+        <label>Density <input id="density" type="range" min="0" max="1" step="0.01" value="0.6"/></label>
+        <div class="tiny">Tip: lower density if your device is older.</div>
+      </div>
+    </div>
+  </div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d');
+
+  // --- Virtual stage (keeps everything proportional on any screen) ---
+  const VW = 1280;         // virtual width
+  const VH = 720;          // virtual height (16:9)
+  let W = VW, H = VH;      // logical drawing size
+  const DPR = Math.min(window.devicePixelRatio || 1, 2);
+  let SCALE = 1, OFFX = 0, OFFY = 0; // fit-to-screen transform
+  let T = 0; // time
+
+  const ui = {
+    stars: document.getElementById('stars'),
+    hearts: document.getElementById('hearts'),
+    density: document.getElementById('density'),
+    trigger: document.getElementById('trigger'),
+    toast: document.getElementById('toast'),
+  };
+
+  function resize() {
+    const ww = window.innerWidth;
+    const hh = window.innerHeight;
+    canvas.width = Math.floor(ww * DPR);
+    canvas.height = Math.floor(hh * DPR);
+    // compute letterboxed fit
+    SCALE = Math.min(ww / VW, hh / VH);
+    OFFX = (ww - VW * SCALE) * 0.5;
+    OFFY = (hh - VH * SCALE) * 0.5;
+    // set transform so all drawing uses virtual coordinates
+    ctx.setTransform(DPR * SCALE, 0, 0, DPR * SCALE, OFFX * DPR, OFFY * DPR);
+  }
+  window.addEventListener('resize', resize, { passive: true });
+  resize();
+
+  // -------- Utilities ---------
+  const rand = (a,b) => a + Math.random()*(b-a);
+  const lerp = (a,b,t) => a + (b-a)*t;
+  const clamp = (v,a,b)=> Math.max(a, Math.min(b,v));
+
+  function drawRoundedRect(x, y, w, h, r) {
+    const rr = Math.min(r, w*0.5, h*0.5);
+    ctx.beginPath();
+    ctx.moveTo(x+rr, y);
+    ctx.arcTo(x+w, y, x+w, y+h, rr);
+    ctx.arcTo(x+w, y+h, x, y+h, rr);
+    ctx.arcTo(x, y+h, x, y, rr);
+    ctx.arcTo(x, y, x+w, y, rr);
+    ctx.closePath();
+  }
+
+  // -------- Parallax sky ---------
+  const stars = [];
+  function spawnStars(n){
+    stars.length = 0;
+    for(let i=0;i<n;i++){
+      stars.push({
+        x: Math.random()*W,
+        y: Math.random()*H*0.6,
+        r: rand(0.6,2.2),
+        tw: rand(0.3,1.2),
+        p: Math.random(),
+      });
+    }
+  }
+
+  // -------- Floating hearts ---------
+  const hearts = [];
+  function pushHeart(px, py, big=false){
+    const s = big ? rand(16,24) : rand(8,14);
+    hearts.push({x:px, y:py, vx: rand(-0.2,0.2), vy: rand(-0.6,-0.2), life: 1, s});
+  }
+  function drawHeart(x,y,s){
+    ctx.save();
+    ctx.translate(x,y);
+    ctx.scale(s/24, s/24);
+    ctx.beginPath();
+    ctx.moveTo(0,6);
+    ctx.bezierCurveTo(0,-8,24,-6,12,8);
+    ctx.bezierCurveTo(0,-6,-24,-8,0,6);
+    ctx.closePath();
+    const g = ctx.createLinearGradient(-12,-8,12,8);
+    g.addColorStop(0, '#ff80ab');
+    g.addColorStop(1, '#ffd1dc');
+    ctx.fillStyle = g;
+    ctx.shadowColor = '#ff8ab3';
+    ctx.shadowBlur = 12;
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // -------- Road & scene ---------
+  function drawBackground(t){
+    // clear the letterbox outside the virtual area
+    ctx.save();
+    ctx.setTransform(1,0,0,1,0,0);
+    ctx.clearRect(0,0,canvas.width, canvas.height);
+    // restore virtual transform
+    ctx.setTransform(DPR * SCALE, 0, 0, DPR * SCALE, OFFX * DPR, OFFY * DPR);
+
+    // Sky gradient (virtual)
+    const g = ctx.createLinearGradient(0,0,0,H);
+    g.addColorStop(0, '#0b1020');
+    g.addColorStop(1, '#16233f');
+    ctx.fillStyle = g;
+    ctx.fillRect(0,0,W,H);
+
+    // soft glow
+    ctx.fillStyle = 'rgba(255,255,255,0.02)';
+    ctx.beginPath();
+    ctx.ellipse(W*0.5, H*0.2, W*0.4, H*0.15, 0, 0, Math.PI*2);
+    ctx.fill();
+
+    // Stars
+    if(ui.stars.checked){
+      for(const s of stars){
+        const tw = (Math.sin((t*0.002 + s.p)*Math.PI*2) * 0.5 + 0.5);
+        ctx.globalAlpha = 0.4 + tw*0.6;
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, s.r, 0, Math.PI*2);
+        ctx.fillStyle = '#d9e6ff';
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    // Hills parallax
+    drawHills(H*0.68, 0.6, 60, '#0f1a33');
+    drawHills(H*0.72, 0.8, 50, '#0e1730');
+
+    // Road
+    const roadY = H*0.78;
+    ctx.fillStyle = '#1b1f2b';
+    drawRoundedRect(0, roadY-80, W, 160, 24);
+    ctx.fill();
+
+    // lane dashes
+    const dashW = 60, gap = 80, speed = 180; // px/s
+    const off = ((t/1000)*speed) % (dashW+gap);
+    ctx.fillStyle = '#e7edf7';
+    ctx.globalAlpha = 0.6;
+    for(let x = -off; x < W; x += dashW+gap){
+      drawRoundedRect(x, roadY-6, dashW, 12, 6);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function drawHills(y, scale, amp, color){
+    ctx.save();
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(0,H);
+    for(let x=0; x<=W; x+=8){
+      const h = Math.sin((x*0.002*scale)+T*0.0002)*amp*scale + Math.cos((x*0.004*scale)-T*0.0003)*amp*0.5*scale;
+      ctx.lineTo(x, y + h);
+    }
+    ctx.lineTo(W,H);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // -------- Cars ---------
+  function carBody(x,y,w,h,color){
+    // body
+    ctx.fillStyle = color;
+    drawRoundedRect(x,y,w,h,14);
+    ctx.shadowColor = color;
+    ctx.shadowBlur = 18;
+    ctx.fill();
+    ctx.shadowBlur = 0;
+
+    // windows
+    ctx.fillStyle = 'rgba(255,255,255,0.8)';
+    drawRoundedRect(x+w*0.15, y+8, w*0.7, h*0.45, 10);
+    ctx.fill();
+
+    // wheels
+    ctx.fillStyle = '#0b0e15';
+    ctx.beginPath(); ctx.arc(x+w*0.22, y+h, 14, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(x+w*0.78, y+h, 14, 0, Math.PI*2); ctx.fill();
+
+    // headlight
+    const hlG = ctx.createLinearGradient(x+w-6,y+h*0.55,x+w+36,y+h*0.55);
+    hlG.addColorStop(0,'#fff5'); hlG.addColorStop(1,'#ffd480');
+    ctx.fillStyle = hlG;
+    drawRoundedRect(x+w-10, y+h*0.55, 18, 12, 6); ctx.fill();
+  }
+
+  function drawGooglyEyes(x,y,sep=26){
+    // silly eyes
+    ctx.fillStyle = '#fff';
+    ctx.beginPath(); ctx.arc(x-sep*0.5, y, 8, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(x+sep*0.5, y, 8, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle = '#111';
+    const px = Math.sin(T*0.01)*3, py = Math.cos(T*0.013)*3;
+    ctx.beginPath(); ctx.arc(x-sep*0.5+px, y+py, 3.5, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(x+sep*0.5+px, y+py, 3.5, 0, Math.PI*2); ctx.fill();
+  }
+
+  const kavyaCar = { x:0, y:0, w:160, h:60, bob:0 };
+  const bonkCar = { x:-260, y:0, w:140, h:54, active:false, t:0 };
+
+  function layoutCars(){
+    const roadY = H*0.78;
+    kavyaCar.x = W*0.5 - kavyaCar.w*0.5;
+    kavyaCar.y = roadY - kavyaCar.h - 12;
+    bonkCar.y = kavyaCar.y + 10; // slightly offset
+  }
+  layoutCars();
+
+  function drawSpeech(x,y,text){
+    ctx.save();
+    ctx.font = '700 18px ui-sans-serif, system-ui';
+    const pad = 10;
+    const metrics = ctx.measureText(text);
+    const w = metrics.width + pad*2;
+    const h = 30;
+    drawRoundedRect(x-w*0.5, y-h-14, w, h, 10);
+    ctx.fillStyle = 'rgba(255,255,255,0.9)';
+    ctx.fill();
+    // tail
+    ctx.beginPath();
+    ctx.moveTo(x, y-14);
+    ctx.lineTo(x+8, y-2);
+    ctx.lineTo(x-8, y-2);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#111';
+    ctx.fillText(text, x - metrics.width/2, y - 14 - 9 + 18);
+    ctx.restore();
+  }
+
+  // Comic banner
+  let banner = { show: false, a: 0, text: "NOT YOUR FAULT", sub: "Official verdict: Innocent! 🧑‍⚖️" };
+
+  function drawBanner(){
+    if(!banner.show && banner.a <= 0) return;
+    banner.a = lerp(banner.a, banner.show ? 1 : 0, 0.08);
+    const a = banner.a;
+    ctx.save();
+    ctx.globalAlpha = a*0.9;
+    const g = ctx.createLinearGradient(0,0,W,0);
+    g.addColorStop(0,'#00bcd4');
+    g.addColorStop(1,'#9c27b0');
+    const y = H*0.18*(1-a) + 40;
+    drawRoundedRect(W*0.1, y, W*0.8, 68, 16);
+    ctx.fillStyle = g; ctx.fill();
+    ctx.fillStyle = 'white';
+    ctx.font = `900 ${Math.max(24, Math.min(44, W*0.05))}px ui-sans-serif`;
+    const main = banner.text;
+    let tw = ctx.measureText(main).width;
+    ctx.fillText(main, (W - tw)/2, y + 46);
+    ctx.globalAlpha = a*0.9;
+    ctx.font = '600 16px ui-sans-serif';
+    const sub = banner.sub;
+    tw = ctx.measureText(sub).width;
+    ctx.fillText(sub, (W - tw)/2, y + 66);
+    ctx.restore();
+  }
+
+  // BONK sequence timeline
+  function triggerBonk(){
+    bonkCar.active = true; bonkCar.t = 0; banner.show = false; ui.toast.style.opacity = 0;
+  }
+  ui.trigger.addEventListener('click', triggerBonk);
+
+  // tap to spawn hearts (map to virtual coords)
+  window.addEventListener('pointerdown', (e)=>{
+    const rect = canvas.getBoundingClientRect();
+    const vx = (e.clientX - rect.left - OFFX) / SCALE;
+    const vy = (e.clientY - rect.top  - OFFY) / SCALE;
+    for(let i=0;i<4;i++) pushHeart(vx+rand(-8,8), vy+rand(-8,8), true);
+    ui.toast.style.opacity = 0;
+  });
+
+  // initialize particle counts relative to density
+  function resetParticles(){
+    const D = parseFloat(ui.density.value); // 0..1
+    spawnStars(Math.floor(120 + D*280));
+  }
+  ui.density.addEventListener('input', resetParticles);
+  resetParticles();
+
+  // initial BONK on load after short delay
+  setTimeout(triggerBonk, 600);
+
+  function drawKavyaCar(t){
+    const bob = Math.sin(t*0.004)*4;
+    kavyaCar.bob = bob;
+    const x = kavyaCar.x;
+    const y = kavyaCar.y + bob;
+    carBody(x,y,kavyaCar.w,kavyaCar.h,'#5eead4'); // teal
+    // name plate
+    ctx.fillStyle = '#072';
+    drawRoundedRect(x+10, y+kavyaCar.h-18, 80, 16, 6); ctx.fill();
+    ctx.fillStyle = '#d9fef7'; ctx.font = '700 12px ui-sans-serif'; ctx.fillText('KAVYA', x+18, y+kavyaCar.h-6);
+
+    // tiny hearts puffing out of exhaust
+    if(ui.hearts.checked && (t%700<12)) pushHeart(x-6, y+kavyaCar.h-12, false);
+  }
+
+  function drawBonkCar(t){
+    if(!bonkCar.active) return;
+    bonkCar.t += 16.6; // approx per frame
+    const tt = bonkCar.t; // ms since start
+
+    // Path: comes from left, drifts slightly, bumps gently, then spins out
+    let x = lerp(-bonkCar.w-40, kavyaCar.x + kavyaCar.w*0.1, clamp(tt/1200,0,1));
+    if(tt>1200) x = kavyaCar.x + kavyaCar.w*0.1 + (tt-1200)*0.25; // moves past
+
+    // slight vertical sway before/after bump
+    const y = bonkCar.y + Math.sin((T+tt)*0.02)*3 + (tt>1400? (tt-1400)*0.02 : 0);
+
+    // draw body
+    carBody(x,y,bonkCar.w,bonkCar.h,'#ffd166'); // banana-yellow troublemaker
+    drawGooglyEyes(x+bonkCar.w*0.58, y+bonkCar.h*0.35);
+
+    // bumper sticker
+    ctx.fillStyle = '#222';
+    drawRoundedRect(x+18, y+bonkCar.h-20, 68, 14, 5); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.font = '700 10px ui-sans-serif'; ctx.fillText('MR. BONK', x+24, y+bonkCar.h-9);
+
+    // collision highlight & text
+    if(tt>1000 && tt<1350){
+      ctx.save();
+      ctx.globalAlpha = 0.9;
+      ctx.fillStyle = '#ff8ab3';
+      const cx = kavyaCar.x + kavyaCar.w*0.88;
+      const cy = kavyaCar.y + kavyaCar.h*0.6 + kavyaCar.bob;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 18 + Math.sin(tt*0.02)*5, 0, Math.PI*2);
+      ctx.fill();
+      ctx.fillStyle = '#fff';
+      ctx.font = '900 22px ui-sans-serif';
+      ctx.fillText('BONK!', cx-36, cy-22);
+      ctx.restore();
+
+      if(ui.hearts.checked && Math.random()<0.6) pushHeart(cx, cy);
+    }
+
+    // After spinout, show banner
+    if(tt>2000){ banner.show = true; bonkCar.active = false; }
+
+    // Mr. Bonk apology bubble
+    if(tt>1200 && tt<2000){
+      drawSpeech(x+bonkCar.w*0.6, y-6, 'SORRY! My bad!');
+    }
+  }
+
+  function drawHearts(dt){
+    if(!ui.hearts.checked) return;
+    for(let i=hearts.length-1;i>=0;i--){
+      const h = hearts[i];
+      h.x += h.vx * dt * 0.06;
+      h.y += h.vy * dt * 0.06;
+      h.life -= 0.008 * (1 + Math.random()*0.3);
+      if(h.life <= 0){ hearts.splice(i,1); continue; }
+      ctx.globalAlpha = clamp(h.life,0,1);
+      drawHeart(h.x, h.y, h.s*clamp(h.life+0.2,0,1));
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  function drawVerdictSticker(){
+    if(banner.a < 0.01) return;
+    const s = 1 + Math.sin(T*0.006)*0.03;
+    const w = 160*s, h = 50*s;
+    const x = W - w - 24, y = 24;
+    ctx.save();
+    ctx.translate(x,y);
+    ctx.rotate(Math.sin(T*0.002)*0.02);
+    drawRoundedRect(0,0,w,h,12);
+    const g = ctx.createLinearGradient(0,0,w,h);
+    g.addColorStop(0,'#22c55e'); g.addColorStop(1,'#86efac');
+    ctx.fillStyle = g; ctx.fill();
+    ctx.fillStyle = '#052e16';
+    ctx.font = '900 16px ui-sans-serif';
+    ctx.fillText('VERDICT: NOT GUILTY', 12, 22);
+    ctx.font = '700 12px ui-sans-serif';
+    ctx.fillText('Another car caused it 💚', 12, 40);
+    ctx.restore();
+  }
+
+  // Main loop
+  let last = performance.now();
+  function frame(t){
+    const dt = t - last; last = t; T = t;
+    drawBackground(t);
+    drawBanner();
+    drawKavyaCar(t);
+    drawBonkCar(t);
+    drawHearts(dt);
+    drawVerdictSticker();
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+
+  // Adapt layout on resize
+  window.addEventListener('resize', layoutCars, { passive: true });
+})();
+</script>
+</body>
+</html>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Kavya—Not Your Fault 💖</title>
+  <style>
+    html, body { height: 100%; margin: 0; background: #0b1020; font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, "Apple Color Emoji", "Segoe UI Emoji"; }
+    body { overflow: hidden; }
+    #wrap { position: relative; height: 100vh; width: 100vw; }
+    canvas { position: absolute; inset: 0; display: block; width: 100vw; height: 100vh; }
+    .ui { position: absolute; inset: 0; pointer-events: none; }
+    .corner { position: absolute; right: 14px; bottom: 14px; padding: 10px 12px; border-radius: 14px; background: rgba(255,255,255,0.08); backdrop-filter: blur(6px); color: #fff; font-size: 12px; line-height: 1.3; box-shadow: 0 8px 24px rgba(0,0,0,0.35); pointer-events: auto; }
+    .corner label { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
+    .corner input[type="range"] { width: 160px; }
+    .toast { position: absolute; left: 50%; transform: translateX(-50%); top: 16px; color: #fff; background: linear-gradient(135deg, #9c27b0, #00bcd4); padding: 10px 16px; border-radius: 999px; box-shadow: 0 10px 30px rgba(0,0,0,0.35); font-weight: 600; letter-spacing: .2px; }
+    .cta { position: absolute; left: 50%; transform: translateX(-50%); bottom: 24px; padding: 10px 16px; border-radius: 999px; background: rgba(255,255,255,0.08); color:#fff; font-weight: 600; pointer-events: auto; }
+    .badge { position: absolute; left: 14px; top: 14px; padding: 10px 12px; border-radius: 12px; color:#fff; background: rgba(255,255,255,0.08); box-shadow: 0 8px 24px rgba(0,0,0,.3); }
+    .tiny { opacity: .8; font-size: 12px; }
+    a { color: #daf; text-decoration: none; }
+  </style>
+</head>
+<body>
+  <div id="wrap">
+    <canvas id="c"></canvas>
+    <div class="ui">
+      <div class="badge">💜 For Kavya — it wasn’t your fault.</div>
+      <div class="toast" id="toast">Tap/Click to make hearts 💗</div>
+      <button class="cta" id="trigger">Replay BONK!</button>
+      <div class="corner">
+        <div style="font-weight:700; margin-bottom:6px">Settings</div>
+        <label><input id="stars" type="checkbox" checked/> Stars</label>
+        <label><input id="hearts" type="checkbox" checked/> Hearts</label>
+        <label>Density <input id="density" type="range" min="0" max="1" step="0.01" value="0.6"/></label>
+        <div class="tiny">Tip: lower density if your device is older.</div>
+      </div>
+    </div>
+  </div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d');
+
+  // --- Virtual stage (keeps everything proportional on any screen) ---
+  const VW = 1280;         // virtual width
+  const VH = 720;          // virtual height (16:9)
+  let W = VW, H = VH;      // logical drawing size
+  const DPR = Math.min(window.devicePixelRatio || 1, 2);
+  let SCALE = 1, OFFX = 0, OFFY = 0; // fit-to-screen transform
+  let T = 0; // time
+
+  const ui = {
+    stars: document.getElementById('stars'),
+    hearts: document.getElementById('hearts'),
+    density: document.getElementById('density'),
+    trigger: document.getElementById('trigger'),
+    toast: document.getElementById('toast'),
+  };
+
+  function resize() {
+    const ww = window.innerWidth;
+    const hh = window.innerHeight;
+    canvas.width = Math.floor(ww * DPR);
+    canvas.height = Math.floor(hh * DPR);
+    // compute letterboxed fit
+    SCALE = Math.min(ww / VW, hh / VH);
+    OFFX = (ww - VW * SCALE) * 0.5;
+    OFFY = (hh - VH * SCALE) * 0.5;
+    // set transform so all drawing uses virtual coordinates
+    ctx.setTransform(DPR * SCALE, 0, 0, DPR * SCALE, OFFX * DPR, OFFY * DPR);
+  }
+  window.addEventListener('resize', resize, { passive: true });
+  resize();
+
+  // -------- Utilities ---------
+  const rand = (a,b) => a + Math.random()*(b-a);
+  const lerp = (a,b,t) => a + (b-a)*t;
+  const clamp = (v,a,b)=> Math.max(a, Math.min(b,v));
+
+  function drawRoundedRect(x, y, w, h, r) {
+    const rr = Math.min(r, w*0.5, h*0.5);
+    ctx.beginPath();
+    ctx.moveTo(x+rr, y);
+    ctx.arcTo(x+w, y, x+w, y+h, rr);
+    ctx.arcTo(x+w, y+h, x, y+h, rr);
+    ctx.arcTo(x, y+h, x, y, rr);
+    ctx.arcTo(x, y, x+w, y, rr);
+    ctx.closePath();
+  }
+
+  // -------- Parallax sky ---------
+  const stars = [];
+  function spawnStars(n){
+    stars.length = 0;
+    for(let i=0;i<n;i++){
+      stars.push({
+        x: Math.random()*W,
+        y: Math.random()*H*0.6,
+        r: rand(0.6,2.2),
+        tw: rand(0.3,1.2),
+        p: Math.random(),
+      });
+    }
+  }
+
+  // -------- Floating hearts ---------
+  const hearts = [];
+  function pushHeart(px, py, big=false){
+    const s = big ? rand(16,24) : rand(8,14);
+    hearts.push({x:px, y:py, vx: rand(-0.2,0.2), vy: rand(-0.6,-0.2), life: 1, s});
+  }
+  function drawHeart(x,y,s){
+    ctx.save();
+    ctx.translate(x,y);
+    ctx.scale(s/24, s/24);
+    ctx.beginPath();
+    ctx.moveTo(0,6);
+    ctx.bezierCurveTo(0,-8,24,-6,12,8);
+    ctx.bezierCurveTo(0,-6,-24,-8,0,6);
+    ctx.closePath();
+    const g = ctx.createLinearGradient(-12,-8,12,8);
+    g.addColorStop(0, '#ff80ab');
+    g.addColorStop(1, '#ffd1dc');
+    ctx.fillStyle = g;
+    ctx.shadowColor = '#ff8ab3';
+    ctx.shadowBlur = 12;
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // -------- Road & scene ---------
+  function drawBackground(t){
+    // clear the letterbox outside the virtual area
+    ctx.save();
+    ctx.setTransform(1,0,0,1,0,0);
+    ctx.clearRect(0,0,canvas.width, canvas.height);
+    // restore virtual transform
+    ctx.setTransform(DPR * SCALE, 0, 0, DPR * SCALE, OFFX * DPR, OFFY * DPR);
+
+    // Sky gradient (virtual)
+    const g = ctx.createLinearGradient(0,0,0,H);
+    g.addColorStop(0, '#0b1020');
+    g.addColorStop(1, '#16233f');
+    ctx.fillStyle = g;
+    ctx.fillRect(0,0,W,H);
+
+    // soft glow
+    ctx.fillStyle = 'rgba(255,255,255,0.02)';
+    ctx.beginPath();
+    ctx.ellipse(W*0.5, H*0.2, W*0.4, H*0.15, 0, 0, Math.PI*2);
+    ctx.fill();
+
+    // Stars
+    if(ui.stars.checked){
+      for(const s of stars){
+        const tw = (Math.sin((t*0.002 + s.p)*Math.PI*2) * 0.5 + 0.5);
+        ctx.globalAlpha = 0.4 + tw*0.6;
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, s.r, 0, Math.PI*2);
+        ctx.fillStyle = '#d9e6ff';
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    // Hills parallax
+    drawHills(H*0.68, 0.6, 60, '#0f1a33');
+    drawHills(H*0.72, 0.8, 50, '#0e1730');
+
+    // Road
+    const roadY = H*0.78;
+    ctx.fillStyle = '#1b1f2b';
+    drawRoundedRect(0, roadY-80, W, 160, 24);
+    ctx.fill();
+
+    // lane dashes
+    const dashW = 60, gap = 80, speed = 180; // px/s
+    const off = ((t/1000)*speed) % (dashW+gap);
+    ctx.fillStyle = '#e7edf7';
+    ctx.globalAlpha = 0.6;
+    for(let x = -off; x < W; x += dashW+gap){
+      drawRoundedRect(x, roadY-6, dashW, 12, 6);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function drawHills(y, scale, amp, color){
+    ctx.save();
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(0,H);
+    for(let x=0; x<=W; x+=8){
+      const h = Math.sin((x*0.002*scale)+T*0.0002)*amp*scale + Math.cos((x*0.004*scale)-T*0.0003)*amp*0.5*scale;
+      ctx.lineTo(x, y + h);
+    }
+    ctx.lineTo(W,H);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // -------- Cars ---------
+  function carBody(x,y,w,h,color){
+    // body
+    ctx.fillStyle = color;
+    drawRoundedRect(x,y,w,h,14);
+    ctx.shadowColor = color;
+    ctx.shadowBlur = 18;
+    ctx.fill();
+    ctx.shadowBlur = 0;
+
+    // windows
+    ctx.fillStyle = 'rgba(255,255,255,0.8)';
+    drawRoundedRect(x+w*0.15, y+8, w*0.7, h*0.45, 10);
+    ctx.fill();
+
+    // wheels
+    ctx.fillStyle = '#0b0e15';
+    ctx.beginPath(); ctx.arc(x+w*0.22, y+h, 14, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(x+w*0.78, y+h, 14, 0, Math.PI*2); ctx.fill();
+
+    // headlight
+    const hlG = ctx.createLinearGradient(x+w-6,y+h*0.55,x+w+36,y+h*0.55);
+    hlG.addColorStop(0,'#fff5'); hlG.addColorStop(1,'#ffd480');
+    ctx.fillStyle = hlG;
+    drawRoundedRect(x+w-10, y+h*0.55, 18, 12, 6); ctx.fill();
+  }
+
+  function drawGooglyEyes(x,y,sep=26){
+    // silly eyes
+    ctx.fillStyle = '#fff';
+    ctx.beginPath(); ctx.arc(x-sep*0.5, y, 8, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(x+sep*0.5, y, 8, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle = '#111';
+    const px = Math.sin(T*0.01)*3, py = Math.cos(T*0.013)*3;
+    ctx.beginPath(); ctx.arc(x-sep*0.5+px, y+py, 3.5, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(x+sep*0.5+px, y+py, 3.5, 0, Math.PI*2); ctx.fill();
+  }
+
+  const kavyaCar = { x:0, y:0, w:160, h:60, bob:0 };
+  const bonkCar = { x:-260, y:0, w:140, h:54, active:false, t:0 };
+
+  function layoutCars(){
+    const roadY = H*0.78;
+    kavyaCar.x = W*0.5 - kavyaCar.w*0.5;
+    kavyaCar.y = roadY - kavyaCar.h - 12;
+    bonkCar.y = kavyaCar.y + 10; // slightly offset
+  }
+  layoutCars();
+
+  function drawSpeech(x,y,text){
+    ctx.save();
+    ctx.font = '700 18px ui-sans-serif, system-ui';
+    const pad = 10;
+    const metrics = ctx.measureText(text);
+    const w = metrics.width + pad*2;
+    const h = 30;
+    drawRoundedRect(x-w*0.5, y-h-14, w, h, 10);
+    ctx.fillStyle = 'rgba(255,255,255,0.9)';
+    ctx.fill();
+    // tail
+    ctx.beginPath();
+    ctx.moveTo(x, y-14);
+    ctx.lineTo(x+8, y-2);
+    ctx.lineTo(x-8, y-2);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#111';
+    ctx.fillText(text, x - metrics.width/2, y - 14 - 9 + 18);
+    ctx.restore();
+  }
+
+  // Comic banner
+  let banner = { show: false, a: 0, text: "NOT YOUR FAULT", sub: "Official verdict: Innocent! 🧑‍⚖️" };
+
+  function drawBanner(){
+    if(!banner.show && banner.a <= 0) return;
+    banner.a = lerp(banner.a, banner.show ? 1 : 0, 0.08);
+    const a = banner.a;
+    ctx.save();
+    ctx.globalAlpha = a*0.9;
+    const g = ctx.createLinearGradient(0,0,W,0);
+    g.addColorStop(0,'#00bcd4');
+    g.addColorStop(1,'#9c27b0');
+    const y = H*0.18*(1-a) + 40;
+    drawRoundedRect(W*0.1, y, W*0.8, 68, 16);
+    ctx.fillStyle = g; ctx.fill();
+    ctx.fillStyle = 'white';
+    ctx.font = `900 ${Math.max(24, Math.min(44, W*0.05))}px ui-sans-serif`;
+    const main = banner.text;
+    let tw = ctx.measureText(main).width;
+    ctx.fillText(main, (W - tw)/2, y + 46);
+    ctx.globalAlpha = a*0.9;
+    ctx.font = '600 16px ui-sans-serif';
+    const sub = banner.sub;
+    tw = ctx.measureText(sub).width;
+    ctx.fillText(sub, (W - tw)/2, y + 66);
+    ctx.restore();
+  }
+
+  // BONK sequence timeline
+  function triggerBonk(){
+    bonkCar.active = true; bonkCar.t = 0; banner.show = false; ui.toast.style.opacity = 0;
+  }
+  ui.trigger.addEventListener('click', triggerBonk);
+
+  // tap to spawn hearts (map to virtual coords)
+  window.addEventListener('pointerdown', (e)=>{
+    const rect = canvas.getBoundingClientRect();
+    const vx = (e.clientX - rect.left - OFFX) / SCALE;
+    const vy = (e.clientY - rect.top  - OFFY) / SCALE;
+    for(let i=0;i<4;i++) pushHeart(vx+rand(-8,8), vy+rand(-8,8), true);
+    ui.toast.style.opacity = 0;
+  });
+
+  // initialize particle counts relative to density
+  function resetParticles(){
+    const D = parseFloat(ui.density.value); // 0..1
+    spawnStars(Math.floor(120 + D*280));
+  }
+  ui.density.addEventListener('input', resetParticles);
+  resetParticles();
+
+  // initial BONK on load after short delay
+  setTimeout(triggerBonk, 600);
+
+  function drawKavyaCar(t){
+    const bob = Math.sin(t*0.004)*4;
+    kavyaCar.bob = bob;
+    const x = kavyaCar.x;
+    const y = kavyaCar.y + bob;
+    carBody(x,y,kavyaCar.w,kavyaCar.h,'#5eead4'); // teal
+    // name plate
+    ctx.fillStyle = '#072';
+    drawRoundedRect(x+10, y+kavyaCar.h-18, 80, 16, 6); ctx.fill();
+    ctx.fillStyle = '#d9fef7'; ctx.font = '700 12px ui-sans-serif'; ctx.fillText('KAVYA', x+18, y+kavyaCar.h-6);
+
+    // tiny hearts puffing out of exhaust
+    if(ui.hearts.checked && (t%700<12)) pushHeart(x-6, y+kavyaCar.h-12, false);
+  }
+
+  function drawBonkCar(t){
+    if(!bonkCar.active) return;
+    bonkCar.t += 16.6; // approx per frame
+    const tt = bonkCar.t; // ms since start
+
+    // Path: comes from left, drifts slightly, bumps gently, then spins out
+    let x = lerp(-bonkCar.w-40, kavyaCar.x + kavyaCar.w*0.1, clamp(tt/1200,0,1));
+    if(tt>1200) x = kavyaCar.x + kavyaCar.w*0.1 + (tt-1200)*0.25; // moves past
+
+    // slight vertical sway before/after bump
+    const y = bonkCar.y + Math.sin((T+tt)*0.02)*3 + (tt>1400? (tt-1400)*0.02 : 0);
+
+    // draw body
+    carBody(x,y,bonkCar.w,bonkCar.h,'#ffd166'); // banana-yellow troublemaker
+    drawGooglyEyes(x+bonkCar.w*0.58, y+bonkCar.h*0.35);
+
+    // bumper sticker
+    ctx.fillStyle = '#222';
+    drawRoundedRect(x+18, y+bonkCar.h-20, 68, 14, 5); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.font = '700 10px ui-sans-serif'; ctx.fillText('MR. BONK', x+24, y+bonkCar.h-9);
+
+    // collision highlight & text
+    if(tt>1000 && tt<1350){
+      ctx.save();
+      ctx.globalAlpha = 0.9;
+      ctx.fillStyle = '#ff8ab3';
+      const cx = kavyaCar.x + kavyaCar.w*0.88;
+      const cy = kavyaCar.y + kavyaCar.h*0.6 + kavyaCar.bob;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 18 + Math.sin(tt*0.02)*5, 0, Math.PI*2);
+      ctx.fill();
+      ctx.fillStyle = '#fff';
+      ctx.font = '900 22px ui-sans-serif';
+      ctx.fillText('BONK!', cx-36, cy-22);
+      ctx.restore();
+
+      if(ui.hearts.checked && Math.random()<0.6) pushHeart(cx, cy);
+    }
+
+    // After spinout, show banner
+    if(tt>2000){ banner.show = true; bonkCar.active = false; }
+
+    // Mr. Bonk apology bubble
+    if(tt>1200 && tt<2000){
+      drawSpeech(x+bonkCar.w*0.6, y-6, 'SORRY! My bad!');
+    }
+  }
+
+  function drawHearts(dt){
+    if(!ui.hearts.checked) return;
+    for(let i=hearts.length-1;i>=0;i--){
+      const h = hearts[i];
+      h.x += h.vx * dt * 0.06;
+      h.y += h.vy * dt * 0.06;
+      h.life -= 0.008 * (1 + Math.random()*0.3);
+      if(h.life <= 0){ hearts.splice(i,1); continue; }
+      ctx.globalAlpha = clamp(h.life,0,1);
+      drawHeart(h.x, h.y, h.s*clamp(h.life+0.2,0,1));
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  function drawVerdictSticker(){
+    if(banner.a < 0.01) return;
+    const s = 1 + Math.sin(T*0.006)*0.03;
+    const w = 160*s, h = 50*s;
+    const x = W - w - 24, y = 24;
+    ctx.save();
+    ctx.translate(x,y);
+    ctx.rotate(Math.sin(T*0.002)*0.02);
+    drawRoundedRect(0,0,w,h,12);
+    const g = ctx.createLinearGradient(0,0,w,h);
+    g.addColorStop(0,'#22c55e'); g.addColorStop(1,'#86efac');
+    ctx.fillStyle = g; ctx.fill();
+    ctx.fillStyle = '#052e16';
+    ctx.font = '900 16px ui-sans-serif';
+    ctx.fillText('VERDICT: NOT GUILTY', 12, 22);
+    ctx.font = '700 12px ui-sans-serif';
+    ctx.fillText('Another car caused it 💚', 12, 40);
+    ctx.restore();
+  }
+
+  // Main loop
+  let last = performance.now();
+  function frame(t){
+    const dt = t - last; last = t; T = t;
+    drawBackground(t);
+    drawBanner();
+    drawKavyaCar(t);
+    drawBonkCar(t);
+    drawHearts(dt);
+    drawVerdictSticker();
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+
+  // Adapt layout on resize
+  window.addEventListener('resize', layoutCars, { passive: true });
+})();
+</script>
+</body>
+</html>
